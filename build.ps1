@@ -7,7 +7,10 @@
 #>
 param(
     [ValidateSet('Release', 'Debug')]
-    [string] $Configuration = 'Release'
+    [string] $Configuration = 'Release',
+
+    # Optional version override (e.g. from a release tag "v0.1.0" -> "0.1.0").
+    [string] $Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +21,13 @@ if ((Test-Path $vsInstaller) -and ($env:PATH -notlike "*$vsInstaller*")) {
     $env:PATH = "$vsInstaller;$env:PATH"
 }
 
-dotnet publish (Join-Path $PSScriptRoot 'src\DictaKey\DictaKey.csproj') -c $Configuration
+$publishArgs = @((Join-Path $PSScriptRoot 'src\DictaKey\DictaKey.csproj'), '-c', $Configuration)
+if ($Version) {
+    if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Invalid version '$Version'" }
+    $publishArgs += "-p:Version=$Version"
+}
+
+dotnet publish @publishArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $exe = Join-Path $env:LOCALAPPDATA "Build\DictaKey\publish\DictaKey\$($Configuration.ToLowerInvariant())_win-x64\DictaKey.exe"

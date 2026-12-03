@@ -1,0 +1,50 @@
+name: Release
+
+# Runs when a version tag such as v0.1.0 is pushed: builds the exe from that tag
+# and publishes a GitHub release with the exe and its SHA256 hash.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build (Native AOT)
+        shell: pwsh
+        run: ./build.ps1 -Version ($env:GITHUB_REF_NAME.TrimStart('v'))
+
+      - name: SHA256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/DictaKey.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  DictaKey.exe" | Set-Content dist/DictaKey.exe.sha256 -Encoding ascii -NoNewline
+          "SHA256: $hash"
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hash = (Get-Content dist/DictaKey.exe.sha256).Split(' ')[0]
+          $notes = @"
+          See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$env:GITHUB_REF_NAME/CHANGELOG.md) for details.
+
+          **SHA256 (DictaKey.exe):** ``$hash``
+
+          DictaKey is not affiliated with Anthropic or Microsoft.
+          "@
+          $extra = @()
+          if ($env:GITHUB_REF_NAME -match '-') { $extra += '--prerelease' }
+          gh release create $env:GITHUB_REF_NAME dist/DictaKey.exe dist/DictaKey.exe.sha256 `
+            --title "DictaKey $env:GITHUB_REF_NAME" --notes $notes @extra
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

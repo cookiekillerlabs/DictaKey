@@ -1,0 +1,33 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build (Native AOT)
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: SHA256
+        shell: pwsh
+        run: (Get-FileHash dist/DictaKey.exe -Algorithm SHA256).Hash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DictaKey
+          path: dist/DictaKey.exe
+          if-no-files-found: error

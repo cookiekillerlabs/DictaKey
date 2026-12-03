@@ -62,7 +62,7 @@ internal sealed class AppConfig
     public ShortcutConfig Shortcuts { get; set; } = new();
 
     /// <summary>Write DictaKey's own decisions to %APPDATA%\DictaKey\debug.log. Never logs other keystrokes.</summary>
-    public bool DebugLog { get; set; } = true;
+    public bool DebugLog { get; set; }
 }
 
 internal sealed class ShortcutConfig
