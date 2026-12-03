@@ -14,8 +14,23 @@ internal sealed class AppConfig
     /// <summary>A second tap within this time counts as a double tap.</summary>
     public int DoubleTapMs { get; set; } = 300;
 
-    /// <summary>Wait after stopping dictation before sending, so the transcript lands in the input field.</summary>
-    public int SendDelayMs { get; set; } = 800;
+    /// <summary>
+    /// Read Claude's UI (UI Automation) to know whether dictation is really running and when the
+    /// transcript is complete. If off or unavailable, DictaKey falls back to its own state and fixed waits.
+    /// </summary>
+    public bool UseUiAutomation { get; set; } = true;
+
+    /// <summary>Send only after the prompt text has not changed for this long (UI Automation mode).</summary>
+    public int TranscriptStableMs { get; set; } = 700;
+
+    /// <summary>Upper limit for waiting on the transcript before sending anyway (UI Automation mode).</summary>
+    public int TranscriptMaxWaitMs { get; set; } = 5000;
+
+    /// <summary>Fixed wait after stopping dictation before sending, used when UI Automation is not available.</summary>
+    public int SendDelayMs { get; set; } = 1500;
+
+    /// <summary>Fallback only: forget an unconfirmed dictation after this many minutes.</summary>
+    public int DictationTimeoutMinutes { get; set; } = 10;
 
     /// <summary>Wait after Claude came to the foreground before sending shortcuts.</summary>
     public int ActivationDelayMs { get; set; } = 150;
@@ -111,6 +126,9 @@ internal static class ConfigStore
         c.Trigger = string.IsNullOrWhiteSpace(c.Trigger) ? "Copilot" : c.Trigger.Trim();
         c.DoubleTapMs = Math.Clamp(c.DoubleTapMs, 100, 1000);
         c.SendDelayMs = Math.Clamp(c.SendDelayMs, 0, 10000);
+        c.TranscriptStableMs = Math.Clamp(c.TranscriptStableMs, 200, 5000);
+        c.TranscriptMaxWaitMs = Math.Clamp(c.TranscriptMaxWaitMs, 500, 30000);
+        c.DictationTimeoutMinutes = Math.Clamp(c.DictationTimeoutMinutes, 1, 120);
         c.ActivationDelayMs = Math.Clamp(c.ActivationDelayMs, 0, 2000);
         c.NewChatDelayMs = Math.Clamp(c.NewChatDelayMs, 0, 5000);
         c.LaunchTimeoutMs = Math.Clamp(c.LaunchTimeoutMs, 1000, 120000);

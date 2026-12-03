@@ -40,7 +40,10 @@ internal sealed unsafe class ClaudeApp
         Failed,
     }
 
-    /// <summary>Returns the Claude main window handle if it is currently the foreground window.</summary>
+    /// <summary>Claude's main window as found by the last <see cref="EnsureForeground"/> call.</summary>
+    public nint LastWindow { get; private set; }
+
+    /// <summary>True if a Claude window is currently the foreground window.</summary>
     public bool IsForeground()
     {
         nint fg = User32.GetForegroundWindow();
@@ -52,6 +55,7 @@ internal sealed unsafe class ClaudeApp
     {
         var sw = Stopwatch.StartNew();
         nint hwnd = FindMainWindow(out bool visible);
+        LastWindow = hwnd;
 
         if (hwnd != 0 && User32.GetForegroundWindow() == hwnd && visible)
         {
@@ -85,6 +89,7 @@ internal sealed unsafe class ClaudeApp
             }
         }
 
+        LastWindow = hwnd;
         bool ok = Activate(hwnd);
         Log.Info($"Activate Claude: {(ok ? "ok" : "FAILED")} in {sw.ElapsedMilliseconds} ms");
         if (!ok)

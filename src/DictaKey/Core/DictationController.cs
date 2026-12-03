@@ -12,48 +12,65 @@ internal enum DictationState
 }
 
 /// <summary>
-/// State machine: turns trigger taps into actions.
+/// Turns trigger taps into actions:
 /// <list type="table">
-/// <item>Ready + single tap: Claude to front, start dictation in the current chat.</item>
-/// <item>Ready + double tap: Claude to front, new chat, start dictation.</item>
-/// <item>Dictating + single tap: stop dictation, wait, send.</item>
+/// <item>Not dictating + single tap: Claude to front, start dictation in the current chat.</item>
+/// <item>Not dictating + double tap: Claude to front, new chat, start dictation.</item>
+/// <item>Dictating + single tap: stop dictation, wait for the transcript, send.</item>
 /// <item>Dictating + double tap: stop dictation without sending.</item>
 /// </list>
-/// Tap handling runs on the UI thread; the actions run on the <see cref="ActionWorker"/>.
+/// Whether Claude is dictating is read from Claude's UI at the moment of the tap (UI Automation),
+/// so stopping dictation with Esc or the mouse never confuses DictaKey. Without UI Automation,
+/// DictaKey falls back to its own state.
 /// </summary>
+/// <remarks>
+/// Tap counting runs on the UI thread. Everything that talks to Claude runs on the <see cref="ActionWorker"/>.
+/// State changes made on the worker are posted back to the UI thread via <c>publishState</c>.
+/// </remarks>
 internal sealed class DictationController
 {
     private readonly AppConfig _config;
     private readonly ClaudeApp _claude;
+    private readonly ClaudeUi _ui;
     private readonly ActionWorker _worker;
     private readonly Action<int> _startDecisionTimer;
     private readonly Action _stopDecisionTimer;
+    private readonly Action<DictationState> _publishState;
     private readonly Action _reportActionFailed;
 
     private readonly KeyCombo _dictation;
     private readonly KeyCombo? _newChat;
     private readonly KeyCombo _send;
 
+    private volatile int _state = (int)DictationState.Ready;
+
+    // UI thread only.
+    private DictationState _shownState = DictationState.Ready;
     private bool _tapPending;
     private int _tapCount;
 
-    // Only touched on the worker thread.
+    // Worker thread only.
     private bool _claudeFreshlyLaunched;
     private bool _windowWasClosed;
+    private long _dictationStartedAt;
 
     public DictationController(
         AppConfig config,
         ClaudeApp claude,
+        ClaudeUi ui,
         ActionWorker worker,
         Action<int> startDecisionTimer,
         Action stopDecisionTimer,
+        Action<DictationState> publishState,
         Action reportActionFailed)
     {
         _config = config;
         _claude = claude;
+        _ui = ui;
         _worker = worker;
         _startDecisionTimer = startDecisionTimer;
         _stopDecisionTimer = stopDecisionTimer;
+        _publishState = publishState;
         _reportActionFailed = reportActionFailed;
 
         _dictation = ParseShortcut(config.Shortcuts.Dictation, "dictation", "Ctrl+D")!;
@@ -61,9 +78,12 @@ internal sealed class DictationController
         _newChat = ParseShortcut(config.Shortcuts.NewChat, "newChat", null);
     }
 
+    /// <summary>Raised on the UI thread.</summary>
     public event Action<DictationState>? StateChanged;
 
-    public DictationState State { get; private set; } = DictationState.Ready;
+    public DictationState State => (DictationState)_state;
+
+    // ---- UI thread ----
 
     /// <summary>Called on the UI thread for every trigger key press.</summary>
     public void OnTriggerPressed()
@@ -76,11 +96,7 @@ internal sealed class DictationController
             Log.Info($"Tap 1 (state {State})");
 
             // Latency: bring Claude to the front right away, decide single vs. double tap later.
-            if (State == DictationState.Ready)
-            {
-                _worker.Enqueue("prepare", Prepare);
-            }
-
+            _worker.Enqueue("prepare", Prepare);
             return;
         }
 
@@ -100,10 +116,25 @@ internal sealed class DictationController
         }
     }
 
-    /// <summary>Called on the UI thread when an action could not be completed.</summary>
-    public void OnActionFailed()
+    /// <summary>Called on the UI thread periodically while dictating, to notice dictation ended elsewhere.</summary>
+    public void OnWatchdogTimer()
     {
-        SetState(DictationState.Ready);
+        if (State == DictationState.Dictating && !_tapPending && _worker.IsIdle)
+        {
+            _worker.Enqueue("watchdog", Watchdog);
+        }
+    }
+
+    /// <summary>Called on the UI thread with a state published by the worker.</summary>
+    public void ApplyState(DictationState state)
+    {
+        _state = (int)state;
+        if (_shownState != state)
+        {
+            _shownState = state;
+            Log.Info($"State -> {state}");
+            StateChanged?.Invoke(state);
+        }
     }
 
     /// <summary>Forget any dictation in progress (e.g. after pausing).</summary>
@@ -111,7 +142,7 @@ internal sealed class DictationController
     {
         _stopDecisionTimer();
         _tapPending = false;
-        SetState(DictationState.Ready);
+        ApplyState(DictationState.Ready);
     }
 
     private void Resolve()
@@ -119,46 +150,16 @@ internal sealed class DictationController
         int taps = _tapCount;
         _tapPending = false;
         _tapCount = 0;
-
-        switch (State, taps)
-        {
-            case (DictationState.Ready, 1):
-                Log.Info("Decision: start dictation in current chat");
-                SetState(DictationState.Dictating);
-                _worker.Enqueue("start", () => StartDictation(newChat: false));
-                break;
-
-            case (DictationState.Ready, _):
-                Log.Info("Decision: new chat + start dictation");
-                SetState(DictationState.Dictating);
-                _worker.Enqueue("start-new", () => StartDictation(newChat: true));
-                break;
-
-            case (DictationState.Dictating, 1):
-                Log.Info("Decision: stop dictation and send");
-                SetState(DictationState.Ready);
-                _worker.Enqueue("stop-send", () => StopDictation(send: true));
-                break;
-
-            default:
-                Log.Info("Decision: stop dictation without sending");
-                SetState(DictationState.Ready);
-                _worker.Enqueue("stop", () => StopDictation(send: false));
-                break;
-        }
-    }
-
-    private void SetState(DictationState state)
-    {
-        if (State != state)
-        {
-            State = state;
-            Log.Info($"State -> {state}");
-            StateChanged?.Invoke(state);
-        }
+        _worker.Enqueue("taps", () => HandleTaps(taps));
     }
 
     // ---- Worker thread ----
+
+    private void Publish(DictationState state)
+    {
+        _state = (int)state;
+        _publishState(state);
+    }
 
     private void Prepare()
     {
@@ -174,6 +175,45 @@ internal sealed class DictationController
         }
     }
 
+    private void HandleTaps(int taps)
+    {
+        if (!BringClaudeToFront(out bool windowWasClosed))
+        {
+            return;
+        }
+
+        bool dictating;
+        if (windowWasClosed)
+        {
+            dictating = false;
+        }
+        else
+        {
+            bool? fromUi = _config.UseUiAutomation ? _ui.IsDictationActive(_claude.LastWindow) : null;
+            dictating = fromUi ?? (State == DictationState.Dictating);
+            Log.Info(fromUi is null
+                ? $"Dictation state unknown from Claude's UI, using own state: {(dictating ? "dictating" : "not dictating")}"
+                : $"Claude reports dictation {(dictating ? "active" : "not active")}");
+        }
+
+        if (!dictating)
+        {
+            bool newChat = taps >= 2 || (windowWasClosed && _config.NewChatOnLaunch);
+            Log.Info(newChat ? "Decision: new chat + start dictation" : "Decision: start dictation in current chat");
+            StartDictation(newChat);
+        }
+        else if (taps == 1)
+        {
+            Log.Info("Decision: stop dictation and send");
+            StopDictation(send: true);
+        }
+        else
+        {
+            Log.Info("Decision: stop dictation without sending");
+            StopDictation(send: false);
+        }
+    }
+
     /// <param name="windowWasClosed">True if Claude's window was not open (not running or only in the tray).</param>
     private bool BringClaudeToFront(out bool windowWasClosed)
     {
@@ -184,6 +224,7 @@ internal sealed class DictationController
                 _windowWasClosed = false;
                 _claudeFreshlyLaunched = false;
                 windowWasClosed = false;
+                Publish(DictationState.Ready);
                 _reportActionFailed();
                 return false;
 
@@ -219,68 +260,109 @@ internal sealed class DictationController
 
     private void StartDictation(bool newChat)
     {
-        if (!BringClaudeToFront(out bool windowWasClosed))
+        if (newChat && !OpenNewChat())
         {
             return;
         }
 
-        if (windowWasClosed && _config.NewChatOnLaunch && !newChat)
-        {
-            Log.Info("Claude's window was not open: starting in a new chat");
-            newChat = true;
-        }
+        nint hwnd = _claude.LastWindow;
 
-        if (newChat)
-        {
-            if (_config.NewChatUrl.Length > 0)
-            {
-                // The deep link opens a plain chat even when Claude currently shows Code or Cowork.
-                if (_claude.OpenUrl(_config.NewChatUrl))
-                {
-                    Thread.Sleep(_config.NewChatDelayMs);
-                    if (!BringClaudeToFront(out _))
-                    {
-                        return;
-                    }
-                }
-            }
-            else if (_newChat is null)
-            {
-                Log.Warn("No 'newChat' shortcut configured, starting dictation in the current chat");
-            }
-            else
-            {
-                Log.Info($"Send {_newChat}");
-                InputSender.SendCombo(_newChat);
-                Thread.Sleep(_config.NewChatDelayMs);
-            }
-        }
+        // Snapshot before starting: makes sure the prompt field has focus (Ctrl+D only works there)
+        // and lets ClaudeUi learn the dictation button if its label is not known.
+        ClaudeUi.Snapshot? before = _config.UseUiAutomation ? _ui.Read(hwnd, focusComposer: true, retryIfSparse: true) : null;
 
         Log.Info($"Send {_dictation}");
         InputSender.SendCombo(_dictation);
+        _dictationStartedAt = Environment.TickCount64;
+        Publish(DictationState.Dictating);
+
+        if (before is { HasComposer: true })
+        {
+            bool started = _ui.WaitForDictationStart(hwnd, before, 2500);
+            Log.Info(started ? "Claude confirms dictation started" : "Could not confirm that dictation started");
+        }
+    }
+
+    private bool OpenNewChat()
+    {
+        if (_config.NewChatUrl.Length > 0)
+        {
+            // The deep link opens a plain chat even when Claude currently shows Code or Cowork.
+            if (_claude.OpenUrl(_config.NewChatUrl))
+            {
+                Thread.Sleep(_config.NewChatDelayMs);
+                return BringClaudeToFront(out _);
+            }
+
+            return true;
+        }
+
+        if (_newChat is null)
+        {
+            Log.Warn("No 'newChat' shortcut configured, starting dictation in the current chat");
+            return true;
+        }
+
+        Log.Info($"Send {_newChat}");
+        InputSender.SendCombo(_newChat);
+        Thread.Sleep(_config.NewChatDelayMs);
+        return true;
     }
 
     private void StopDictation(bool send)
     {
-        if (!BringClaudeToFront(out _))
+        Log.Info($"Send {_dictation}");
+        InputSender.SendCombo(_dictation);
+        Publish(DictationState.Ready);
+
+        if (!send)
         {
             return;
         }
 
-        Log.Info($"Send {_dictation}");
-        InputSender.SendCombo(_dictation);
-
-        if (send)
+        bool waited = _config.UseUiAutomation &&
+                      _ui.WaitForTranscript(_claude.LastWindow, _config.TranscriptStableMs, _config.TranscriptMaxWaitMs);
+        if (!waited)
         {
             Thread.Sleep(_config.SendDelayMs);
-            if (!_claude.IsForeground())
-            {
-                Log.Warn("Claude lost focus before sending, not sending");
-                return;
-            }
+        }
 
-            Log.Info($"Send {_send}");
-            InputSender.SendCombo(_send);
+        if (!_claude.IsForeground())
+        {
+            Log.Warn("Claude lost focus before sending, not sending");
+            return;
+        }
+
+        Log.Info($"Send {_send}");
+        InputSender.SendCombo(_send);
+    }
+
+    private void Watchdog()
+    {
+        if (State != DictationState.Dictating)
+        {
+            return;
+        }
+
+        nint hwnd = ClaudeApp.FindMainWindow(out _);
+        if (hwnd == 0)
+        {
+            Log.Info("Claude window gone, dictation over");
+            Publish(DictationState.Ready);
+            return;
+        }
+
+        bool? active = _config.UseUiAutomation ? _ui.IsDictationActive(hwnd) : null;
+        if (active == false)
+        {
+            Log.Info("Dictation ended outside DictaKey (Esc, mouse or Claude)");
+            Publish(DictationState.Ready);
+        }
+        else if (active is null &&
+                 Environment.TickCount64 - _dictationStartedAt > _config.DictationTimeoutMinutes * 60_000L)
+        {
+            Log.Info("Dictation not confirmed for too long, resetting state");
+            Publish(DictationState.Ready);
         }
     }
 

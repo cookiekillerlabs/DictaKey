@@ -21,7 +21,10 @@ internal sealed unsafe class App : IDisposable
     private const uint WM_APP_TRIGGER = User32.WM_APP + 1;
     private const uint WM_APP_TRAY = User32.WM_APP + 2;
     private const uint WM_APP_ACTION_FAILED = User32.WM_APP + 3;
+    private const uint WM_APP_STATE = User32.WM_APP + 4;
     private const nuint DecisionTimerId = 1;
+    private const nuint WatchdogTimerId = 2;
+    private const uint WatchdogIntervalMs = 1500;
 
     private const int CmdPause = 1;
     private const int CmdOpenLog = 2;
@@ -39,6 +42,7 @@ internal sealed unsafe class App : IDisposable
     private TrayIcon? _tray;
     private KeyboardHook? _hook;
     private ActionWorker? _worker;
+    private ClaudeUi? _claudeUi;
     private DictationController? _controller;
     private bool _paused;
 
@@ -62,12 +66,15 @@ internal sealed unsafe class App : IDisposable
 
         _worker = new ActionWorker();
         var claude = new ClaudeApp(_config);
+        _claudeUi = new ClaudeUi();
         _controller = new DictationController(
             _config,
             claude,
+            _claudeUi,
             _worker,
             startDecisionTimer: ms => User32.SetTimer(_hwnd, DecisionTimerId, (uint)ms, 0),
             stopDecisionTimer: () => User32.KillTimer(_hwnd, DecisionTimerId),
+            publishState: state => User32.PostMessageW(_hwnd, WM_APP_STATE, (nint)state, 0),
             reportActionFailed: () => User32.PostMessageW(_hwnd, WM_APP_ACTION_FAILED, 0, 0));
         _controller.StateChanged += OnStateChanged;
 
@@ -99,6 +106,12 @@ internal sealed unsafe class App : IDisposable
     public void Dispose()
     {
         _hook?.Dispose();
+        if (_claudeUi is { } ui)
+        {
+            // COM objects belong to the worker thread: release them there.
+            _worker?.Enqueue("dispose-ui", ui.Dispose);
+        }
+
         _worker?.Dispose();
         _tray?.Dispose();
         if (_hwnd != 0)
@@ -171,8 +184,15 @@ internal sealed unsafe class App : IDisposable
                 _controller?.OnDecisionTimer();
                 return true;
 
+            case User32.WM_TIMER when (nuint)wParam == WatchdogTimerId:
+                _controller?.OnWatchdogTimer();
+                return true;
+
+            case WM_APP_STATE:
+                _controller?.ApplyState((DictationState)(int)wParam);
+                return true;
+
             case WM_APP_ACTION_FAILED:
-                _controller?.OnActionFailed();
                 _tray?.ShowBalloon("DictaKey", "Could not bring Claude Desktop to the front.", warning: true);
                 return true;
 
@@ -202,6 +222,16 @@ internal sealed unsafe class App : IDisposable
 
     private void OnStateChanged(DictationState state)
     {
+        // While dictating, check periodically whether it was ended outside DictaKey.
+        if (state == DictationState.Dictating)
+        {
+            User32.SetTimer(_hwnd, WatchdogTimerId, WatchdogIntervalMs, 0);
+        }
+        else
+        {
+            User32.KillTimer(_hwnd, WatchdogTimerId);
+        }
+
         _tray?.Update(state == DictationState.Dictating ? _iconDictating : _iconReady, TooltipFor(state));
     }
 

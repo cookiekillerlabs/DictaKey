@@ -18,10 +18,16 @@ internal sealed class ActionWorker : IDisposable
         _thread.Start();
     }
 
+    private int _pending;
+
+    /// <summary>True when no action is queued or running.</summary>
+    public bool IsIdle => Volatile.Read(ref _pending) == 0;
+
     public void Enqueue(string name, Action action)
     {
         if (!_queue.IsAddingCompleted)
         {
+            Interlocked.Increment(ref _pending);
             _queue.Add((name, action));
         }
     }
@@ -44,6 +50,10 @@ internal sealed class ActionWorker : IDisposable
             catch (Exception ex)
             {
                 Log.Error($"Action '{name}' failed", ex);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _pending);
             }
         }
     }

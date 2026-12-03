@@ -6,8 +6,14 @@ namespace DictaKey;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        // Diagnostics: "DictaKey.exe --probe <file>" writes what DictaKey can read from Claude's window, then exits.
+        if (args.Length == 2 && args[0] == "--probe")
+        {
+            return Probe.Run(args[1]);
+        }
+
         // Only one DictaKey per user session.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\DictaKey.SingleInstance", out bool isFirstInstance);
         if (!isFirstInstance)
