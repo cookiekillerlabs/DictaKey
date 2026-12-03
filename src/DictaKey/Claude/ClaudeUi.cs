@@ -5,38 +5,59 @@ namespace DictaKey.Claude;
 
 /// <summary>
 /// Reads Claude Desktop's UI through Windows UI Automation (read-only, local, no network):
-/// whether dictation is running (state of the dictation toggle button) and the text in the prompt field.
+/// whether dictation is running and the text in the prompt field.
 /// </summary>
 /// <remarks>
-/// Must only be used from one thread (the action worker), which is initialized for COM here.
-/// Claude's dictation button is a toggle button that is "On" while dictating. Its label is localized,
-/// so known labels are seeded and, for other languages, the button is learned when DictaKey starts
-/// dictation itself (the toggle button that switches to On right after Ctrl+D).
+/// <para>Must only be used from one thread (the action worker), which is initialized for COM here.</para>
+/// <para>
+/// Claude shows a dictation button whose label differs between idle ("Zum Aufnehmen gedrückt halten",
+/// "Diktieren", ...) and dictating ("Diktat stoppen"). Labels are localized and differ between Claude's
+/// Chat and Code views, so DictaKey knows a few labels and learns the rest: when it presses the
+/// dictation shortcut itself, the button that changes its label (or appears) is the dictation button.
+/// If none of the known labels is visible, the state is reported as unknown and DictaKey falls back
+/// to its own bookkeeping instead of guessing.
+/// </para>
 /// </remarks>
 internal sealed unsafe class ClaudeUi : IDisposable
 {
     private readonly HashSet<string> _activeNames = new(StringComparer.OrdinalIgnoreCase)
     {
+        // Code view: toggle button
         "Diktat stoppen",
         "Stop dictation",
         "Stop dictating",
+
+        // Chat view: plain buttons shown only while dictating
+        "Diktat beenden",
+        "Diktat abbrechen",
+        "End dictation",
+        "Finish dictation",
+        "Cancel dictation",
     };
 
+    private readonly HashSet<string> _idleNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Zum Aufnehmen gedrückt halten",
+        "Diktieren",
+        "Diktat starten",
+        "Hold to record",
+        "Dictate",
+        "Start dictation",
+    };
+
+    // Buttons that only exist while dictating (learned when a button appears on start).
+    private readonly HashSet<string> _markerNames = new(StringComparer.OrdinalIgnoreCase);
+
     private nint _uia;
-    private nint _toggleCondition;
+    private nint _buttonCondition;
     private nint _editCondition;
     private bool _initFailed;
-    private string? _learnedAutomationId;
 
-    // True once a dictation button has been positively recognized in this run; from then on
-    // "no active dictation button" is trusted to mean "not dictating".
-    private bool _recognized;
-
-    public readonly record struct ToggleInfo(string Name, string AutomationId, bool On, bool Enabled);
+    public readonly record struct ButtonInfo(string Name, string AutomationId, int ToggleState);
 
     public sealed class Snapshot
     {
-        public List<ToggleInfo> Toggles { get; } = [];
+        public List<ButtonInfo> Buttons { get; } = [];
 
         public bool HasComposer { get; set; }
 
@@ -47,15 +68,15 @@ internal sealed unsafe class ClaudeUi : IDisposable
 
     public void Dispose()
     {
-        Ole.Release(_toggleCondition);
+        Ole.Release(_buttonCondition);
         Ole.Release(_editCondition);
         Ole.Release(_uia);
-        _toggleCondition = _editCondition = _uia = 0;
+        _buttonCondition = _editCondition = _uia = 0;
     }
 
     /// <summary>
     /// True/false if the dictation state is known, null if it cannot be determined
-    /// (UI Automation unavailable or Claude's UI not recognized).
+    /// (UI Automation unavailable or no known dictation button visible).
     /// </summary>
     public bool? IsDictationActive(nint hwnd)
     {
@@ -70,21 +91,29 @@ internal sealed unsafe class ClaudeUi : IDisposable
             return null;
         }
 
-        foreach (ToggleInfo toggle in snapshot.Toggles)
+        bool idleSeen = false;
+        foreach (ButtonInfo button in snapshot.Buttons)
         {
-            if (toggle.On && IsDictationButton(toggle))
+            // A toggle button that is explicitly Off is not an "active" indicator, whatever its label.
+            if ((_activeNames.Contains(button.Name) && button.ToggleState != 0) || _markerNames.Contains(button.Name))
             {
-                _recognized = true;
                 return true;
             }
+
+            idleSeen |= _idleNames.Contains(button.Name);
         }
 
-        return _recognized ? false : null;
+        if (idleSeen || _markerNames.Count > 0)
+        {
+            return false;
+        }
+
+        return null;
     }
 
     /// <summary>
-    /// After DictaKey pressed the dictation shortcut: waits until dictation is reported active.
-    /// If the button label is unknown, learns the toggle button that switched on.
+    /// After DictaKey pressed the dictation shortcut: waits until Claude shows dictation as active.
+    /// Learns the dictation button from the change if its labels are not known yet.
     /// </summary>
     public bool WaitForDictationStart(nint hwnd, Snapshot before, int timeoutMs)
     {
@@ -103,7 +132,7 @@ internal sealed unsafe class ClaudeUi : IDisposable
                 return true;
             }
 
-            if (TryLearn(before, now))
+            if (TryLearnStart(before, now))
             {
                 return true;
             }
@@ -116,18 +145,24 @@ internal sealed unsafe class ClaudeUi : IDisposable
     /// After stopping dictation: waits until dictation is no longer active and the prompt text
     /// has not changed for <paramref name="stableMs"/>. Returns false if the UI cannot be read.
     /// </summary>
-    public bool WaitForTranscript(nint hwnd, int stableMs, int maxWaitMs)
+    public bool WaitForTranscript(nint hwnd, Snapshot? beforeStop, int stableMs, int maxWaitMs)
     {
         long start = Environment.TickCount64;
         long lastChange = start;
         string? lastText = null;
         bool first = true;
+        bool learnedStop = false;
         while (Environment.TickCount64 - start < maxWaitMs)
         {
             Snapshot? snapshot = Read(hwnd, focusComposer: false, retryIfSparse: false);
             if (snapshot is null || !snapshot.HasComposer)
             {
                 return false;
+            }
+
+            if (!learnedStop && beforeStop is not null)
+            {
+                learnedStop = TryLearnStop(beforeStop, snapshot);
             }
 
             long now = Environment.TickCount64;
@@ -177,49 +212,115 @@ internal sealed unsafe class ClaudeUi : IDisposable
         return null;
     }
 
-    private bool IsDictationButton(ToggleInfo toggle) =>
-        _activeNames.Contains(toggle.Name) ||
-        (_learnedAutomationId is not null && toggle.AutomationId == _learnedAutomationId);
-
-    private bool TryLearn(Snapshot before, Snapshot after)
+    /// <summary>Start: a button kept its id but changed its label, or exactly one new button appeared.</summary>
+    private bool TryLearnStart(Snapshot before, Snapshot after)
     {
-        ToggleInfo? candidate = null;
-        int count = 0;
-        foreach (ToggleInfo toggle in after.Toggles)
+        if (FindSingleRename(before, after) is { } renamed)
         {
-            if (!toggle.On)
-            {
-                continue;
-            }
-
-            bool wasOn = before.Toggles.Exists(b => b.On && b.AutomationId == toggle.AutomationId && b.Name == toggle.Name);
-            if (!wasOn)
-            {
-                candidate = toggle;
-                count++;
-            }
+            _idleNames.Add(renamed.From);
+            _activeNames.Add(renamed.To);
+            Log.Info("Learned Claude's dictation button (label change)");
+            return true;
         }
 
-        if (count != 1 || candidate is not { } learned)
+        // Only trust a new button if a known idle dictation button vanished at the same moment;
+        // otherwise unrelated UI changes (new messages, status chips) could be learned by mistake.
+        List<string> appeared = NewNames(before, after);
+        if (appeared.Count == 1 && KnownIdleVanished(before, after))
         {
-            return false;
+            _markerNames.Add(appeared[0]);
+            Log.Info("Learned Claude's dictation indicator (button appeared)");
+            return true;
         }
 
-        _activeNames.Add(learned.Name);
-        if (learned.AutomationId.Length > 0)
-        {
-            _learnedAutomationId = learned.AutomationId;
-        }
-
-        _recognized = true;
-        Log.Info("Learned Claude's dictation button from its state change");
-        return true;
+        return false;
     }
+
+    /// <summary>Stop: the dictation button changes back to its idle label.</summary>
+    private bool TryLearnStop(Snapshot beforeStop, Snapshot after)
+    {
+        if (FindSingleRename(beforeStop, after) is { } renamed && _activeNames.Contains(renamed.From))
+        {
+            if (_idleNames.Add(renamed.To))
+            {
+                Log.Info("Learned idle label of Claude's dictation button");
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static (string From, string To)? FindSingleRename(Snapshot before, Snapshot after)
+    {
+        var beforeById = new Dictionary<string, string>();
+        foreach (ButtonInfo b in before.Buttons)
+        {
+            if (b.AutomationId.Length > 0)
+            {
+                beforeById[b.AutomationId] = b.Name;
+            }
+        }
+
+        (string, string)? found = null;
+        foreach (ButtonInfo a in after.Buttons)
+        {
+            if (a.AutomationId.Length > 0 && a.Name.Length > 0 &&
+                beforeById.TryGetValue(a.AutomationId, out string? oldName) && oldName.Length > 0 && oldName != a.Name)
+            {
+                if (found is not null)
+                {
+                    return null; // more than one change: ambiguous
+                }
+
+                found = (oldName, a.Name);
+            }
+        }
+
+        return found;
+    }
+
+    private bool KnownIdleVanished(Snapshot before, Snapshot after)
+    {
+        foreach (ButtonInfo b in before.Buttons)
+        {
+            if (_idleNames.Contains(b.Name) && !after.Buttons.Exists(a => a.Name == b.Name))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<string> NewNames(Snapshot before, Snapshot after)
+    {
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ButtonInfo b in before.Buttons)
+        {
+            existing.Add(b.Name);
+        }
+
+        var added = new List<string>();
+        foreach (ButtonInfo a in after.Buttons)
+        {
+            if (a.Name.Length > 0 && !existing.Contains(a.Name) && !added.Contains(a.Name))
+            {
+                added.Add(a.Name);
+            }
+        }
+
+        return added;
+    }
+
+    private bool IsDictationLabel(string name) =>
+        _activeNames.Contains(name) || _idleNames.Contains(name) || _markerNames.Contains(name);
 
     private Snapshot? ReadOnce(nint hwnd, bool focusComposer)
     {
         nint root = 0;
-        nint toggles = 0;
+        nint buttons = 0;
         nint edits = 0;
         try
         {
@@ -230,12 +331,12 @@ internal sealed unsafe class ClaudeUi : IDisposable
 
             var snapshot = new Snapshot();
 
-            if (Uia.FindAll(root, Uia.TreeScope_Descendants, _toggleCondition, out toggles) >= 0 && toggles != 0)
+            if (Uia.FindAll(root, Uia.TreeScope_Descendants, _buttonCondition, out buttons) >= 0 && buttons != 0)
             {
-                int length = Uia.GetLength(toggles);
+                int length = Uia.GetLength(buttons);
                 for (int i = 0; i < length; i++)
                 {
-                    nint element = Uia.GetElement(toggles, i);
+                    nint element = Uia.GetElement(buttons, i);
                     if (element == 0)
                     {
                         continue;
@@ -243,18 +344,18 @@ internal sealed unsafe class ClaudeUi : IDisposable
 
                     try
                     {
-                        int state = -1;
-                        if (Uia.GetCurrentPatternAs(element, Uia.UIA_TogglePatternId, Uia.IID_IUIAutomationTogglePattern, out nint toggle) >= 0 && toggle != 0)
+                        string name = Uia.GetName(element);
+                        int toggleState = -1;
+
+                        // Toggle state is only needed for dictation buttons; skipping it elsewhere keeps reads fast.
+                        if (IsDictationLabel(name) &&
+                            Uia.GetCurrentPatternAs(element, Uia.UIA_TogglePatternId, Uia.IID_IUIAutomationTogglePattern, out nint toggle) >= 0 && toggle != 0)
                         {
-                            state = Uia.GetToggleState(toggle);
+                            toggleState = Uia.GetToggleState(toggle);
                             Ole.Release(toggle);
                         }
 
-                        snapshot.Toggles.Add(new ToggleInfo(
-                            Uia.GetName(element),
-                            Uia.GetAutomationId(element),
-                            state == Uia.ToggleState_On,
-                            Uia.IsEnabled(element)));
+                        snapshot.Buttons.Add(new ButtonInfo(name, Uia.GetAutomationId(element), toggleState));
                     }
                     finally
                     {
@@ -278,7 +379,7 @@ internal sealed unsafe class ClaudeUi : IDisposable
         finally
         {
             Ole.Release(edits);
-            Ole.Release(toggles);
+            Ole.Release(buttons);
             Ole.Release(root);
         }
     }
@@ -362,25 +463,21 @@ internal sealed unsafe class ClaudeUi : IDisposable
             return false;
         }
 
-        nint isButton = 0, isToggle = 0, isEdit = 0, isValue = 0;
+        nint isEdit = 0, isValue = 0;
         try
         {
-            Uia.CreatePropertyCondition(_uia, Uia.UIA_ControlTypePropertyId, VARIANT.FromInt(Uia.UIA_ButtonControlTypeId), out isButton);
-            Uia.CreatePropertyCondition(_uia, Uia.UIA_IsTogglePatternAvailablePropertyId, VARIANT.FromBool(true), out isToggle);
+            Uia.CreatePropertyCondition(_uia, Uia.UIA_ControlTypePropertyId, VARIANT.FromInt(Uia.UIA_ButtonControlTypeId), out _buttonCondition);
             Uia.CreatePropertyCondition(_uia, Uia.UIA_ControlTypePropertyId, VARIANT.FromInt(Uia.UIA_EditControlTypeId), out isEdit);
             Uia.CreatePropertyCondition(_uia, Uia.UIA_IsValuePatternAvailablePropertyId, VARIANT.FromBool(true), out isValue);
-            Uia.CreateAndCondition(_uia, isButton, isToggle, out _toggleCondition);
             Uia.CreateAndCondition(_uia, isEdit, isValue, out _editCondition);
         }
         finally
         {
-            Ole.Release(isButton);
-            Ole.Release(isToggle);
             Ole.Release(isEdit);
             Ole.Release(isValue);
         }
 
-        if (_toggleCondition == 0 || _editCondition == 0)
+        if (_buttonCondition == 0 || _editCondition == 0)
         {
             Log.Warn("Could not create UI Automation conditions");
             Dispose();

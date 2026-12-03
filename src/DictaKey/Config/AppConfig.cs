@@ -114,6 +114,45 @@ internal static class ConfigStore
         }
     }
 
+    /// <summary>Re-reads the config after the file changed. Returns null (and keeps the current config) if it is invalid.</summary>
+    public static AppConfig? TryReload(out string? error)
+    {
+        error = null;
+        try
+        {
+            // Editors often write the file in several steps; retry briefly if it is locked.
+            string json = string.Empty;
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    json = File.ReadAllText(AppPaths.ConfigFile);
+                    break;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    Thread.Sleep(100);
+                }
+            }
+
+            AppConfig? config = JsonSerializer.Deserialize(json, ConfigJsonContext.Default.AppConfig);
+            if (config is null)
+            {
+                error = "The file is empty.";
+                return null;
+            }
+
+            Normalize(config);
+            return config;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Log.Error("Could not reload config.json, keeping the current settings", ex);
+            return null;
+        }
+    }
+
     public static void Save(AppConfig config)
     {
         Directory.CreateDirectory(AppPaths.DataDirectory);

@@ -37,10 +37,13 @@ internal static class Probe
                 }
 
                 report.AppendLine($"Prompt field: {(snapshot.HasComposer ? $"found, focused={snapshot.ComposerFocused}, textLength={snapshot.ComposerText?.Length ?? -1}" : "not found")}");
-                report.AppendLine($"Toggle buttons: {snapshot.Toggles.Count}");
-                foreach (ClaudeUi.ToggleInfo t in snapshot.Toggles)
+                report.AppendLine($"Buttons: {snapshot.Buttons.Count}");
+                foreach (ClaudeUi.ButtonInfo b in snapshot.Buttons)
                 {
-                    report.AppendLine($"  '{t.Name}' on={t.On} enabled={t.Enabled} id={t.AutomationId}");
+                    if (b.ToggleState >= 0)
+                    {
+                        report.AppendLine($"  '{b.Name}' toggle={b.ToggleState} id={b.AutomationId}");
+                    }
                 }
 
                 report.AppendLine($"Dictation active: {ui.IsDictationActive(snapshot)?.ToString() ?? "unknown"}");

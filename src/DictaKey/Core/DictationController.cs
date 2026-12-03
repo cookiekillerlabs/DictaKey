@@ -311,6 +311,11 @@ internal sealed class DictationController
 
     private void StopDictation(bool send)
     {
+        // Snapshot before stopping lets ClaudeUi learn the idle label of the dictation button.
+        ClaudeUi.Snapshot? beforeStop = send && _config.UseUiAutomation
+            ? _ui.Read(_claude.LastWindow, focusComposer: false, retryIfSparse: false)
+            : null;
+
         Log.Info($"Send {_dictation}");
         InputSender.SendCombo(_dictation);
         Publish(DictationState.Ready);
@@ -321,7 +326,7 @@ internal sealed class DictationController
         }
 
         bool waited = _config.UseUiAutomation &&
-                      _ui.WaitForTranscript(_claude.LastWindow, _config.TranscriptStableMs, _config.TranscriptMaxWaitMs);
+                      _ui.WaitForTranscript(_claude.LastWindow, beforeStop, _config.TranscriptStableMs, _config.TranscriptMaxWaitMs);
         if (!waited)
         {
             Thread.Sleep(_config.SendDelayMs);

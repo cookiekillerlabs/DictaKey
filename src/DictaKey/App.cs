@@ -22,38 +22,44 @@ internal sealed unsafe class App : IDisposable
     private const uint WM_APP_TRAY = User32.WM_APP + 2;
     private const uint WM_APP_ACTION_FAILED = User32.WM_APP + 3;
     private const uint WM_APP_STATE = User32.WM_APP + 4;
+    private const uint WM_APP_CONFIG_CHANGED = User32.WM_APP + 5;
     private const nuint DecisionTimerId = 1;
     private const nuint WatchdogTimerId = 2;
+    private const nuint ConfigReloadTimerId = 3;
     private const uint WatchdogIntervalMs = 1500;
+    private const uint ConfigReloadDelayMs = 500;
 
     private const int CmdPause = 1;
     private const int CmdOpenLog = 2;
-    private const int CmdOpenConfigFolder = 3;
+    private const int CmdSettings = 3;
     private const int CmdExit = 4;
+    private const int CmdAutostart = 5;
 
     private static App? s_instance;
 
-    private readonly AppConfig _config;
     private readonly uint _taskbarCreatedMessage;
     private readonly nint _iconReady;
     private readonly nint _iconDictating;
+    private readonly nint _iconPaused;
 
+    private AppConfig _config;
     private nint _hwnd;
     private TrayIcon? _tray;
     private KeyboardHook? _hook;
     private ActionWorker? _worker;
     private ClaudeUi? _claudeUi;
     private DictationController? _controller;
+    private FileSystemWatcher? _configWatcher;
+    private DictationState _state = DictationState.Ready;
     private bool _paused;
 
     public App(AppConfig config)
     {
         _config = config;
         _taskbarCreatedMessage = User32.RegisterWindowMessageW("TaskbarCreated");
-
-        // Placeholder icons for the spike; custom icons follow.
-        _iconReady = User32.LoadIconW(0, User32.IDI_APPLICATION);
-        _iconDictating = User32.LoadIconW(0, User32.IDI_INFORMATION);
+        _iconReady = IconLoader.LoadTrayIcon("ready");
+        _iconDictating = IconLoader.LoadTrayIcon("dictating");
+        _iconPaused = IconLoader.LoadTrayIcon("paused");
     }
 
     public int Run()
@@ -61,28 +67,16 @@ internal sealed unsafe class App : IDisposable
         s_instance = this;
         CreateMessageWindow();
 
-        _tray = new TrayIcon(_hwnd, WM_APP_TRAY, _iconReady, TooltipFor(DictationState.Ready));
+        _tray = new TrayIcon(_hwnd, WM_APP_TRAY, _iconReady, Tooltip());
         _tray.Add();
 
         _worker = new ActionWorker();
-        var claude = new ClaudeApp(_config);
         _claudeUi = new ClaudeUi();
-        _controller = new DictationController(
-            _config,
-            claude,
-            _claudeUi,
-            _worker,
-            startDecisionTimer: ms => User32.SetTimer(_hwnd, DecisionTimerId, (uint)ms, 0),
-            stopDecisionTimer: () => User32.KillTimer(_hwnd, DecisionTimerId),
-            publishState: state => User32.PostMessageW(_hwnd, WM_APP_STATE, (nint)state, 0),
-            reportActionFailed: () => User32.PostMessageW(_hwnd, WM_APP_ACTION_FAILED, 0, 0));
-        _controller.StateChanged += OnStateChanged;
+        CreateController();
 
-        var trigger = TriggerSpec.Parse(_config.Trigger);
-        _hook = new KeyboardHook(trigger, _hwnd, WM_APP_TRIGGER);
         try
         {
-            _hook.Install();
+            InstallHook();
         }
         catch (Exception ex)
         {
@@ -91,6 +85,8 @@ internal sealed unsafe class App : IDisposable
             Thread.Sleep(3000);
             return 1;
         }
+
+        WatchConfig();
 
         Log.Info("DictaKey running");
         while (User32.GetMessageW(out MSG msg, 0, 0, 0) > 0)
@@ -105,6 +101,7 @@ internal sealed unsafe class App : IDisposable
 
     public void Dispose()
     {
+        _configWatcher?.Dispose();
         _hook?.Dispose();
         if (_claudeUi is { } ui)
         {
@@ -120,7 +117,32 @@ internal sealed unsafe class App : IDisposable
             _hwnd = 0;
         }
 
+        IconLoader.Destroy(_iconReady);
+        IconLoader.Destroy(_iconDictating);
+        IconLoader.Destroy(_iconPaused);
         s_instance = null;
+    }
+
+    private void CreateController()
+    {
+        var claude = new ClaudeApp(_config);
+        _controller = new DictationController(
+            _config,
+            claude,
+            _claudeUi!,
+            _worker!,
+            startDecisionTimer: ms => User32.SetTimer(_hwnd, DecisionTimerId, (uint)ms, 0),
+            stopDecisionTimer: () => User32.KillTimer(_hwnd, DecisionTimerId),
+            publishState: state => User32.PostMessageW(_hwnd, WM_APP_STATE, (nint)state, 0),
+            reportActionFailed: () => User32.PostMessageW(_hwnd, WM_APP_ACTION_FAILED, 0, 0));
+        _controller.StateChanged += OnStateChanged;
+    }
+
+    private void InstallHook()
+    {
+        var trigger = TriggerSpec.Parse(_config.Trigger);
+        _hook = new KeyboardHook(trigger, _hwnd, WM_APP_TRIGGER) { Enabled = !_paused };
+        _hook.Install();
     }
 
     private void CreateMessageWindow()
@@ -188,6 +210,16 @@ internal sealed unsafe class App : IDisposable
                 _controller?.OnWatchdogTimer();
                 return true;
 
+            case User32.WM_TIMER when (nuint)wParam == ConfigReloadTimerId:
+                User32.KillTimer(_hwnd, ConfigReloadTimerId);
+                ReloadConfig();
+                return true;
+
+            case WM_APP_CONFIG_CHANGED:
+                // Editors write in several steps: wait until the file has been quiet for a moment.
+                User32.SetTimer(_hwnd, ConfigReloadTimerId, ConfigReloadDelayMs, 0);
+                return true;
+
             case WM_APP_STATE:
                 _controller?.ApplyState((DictationState)(int)wParam);
                 return true;
@@ -222,6 +254,8 @@ internal sealed unsafe class App : IDisposable
 
     private void OnStateChanged(DictationState state)
     {
+        _state = state;
+
         // While dictating, check periodically whether it was ended outside DictaKey.
         if (state == DictationState.Dictating)
         {
@@ -232,12 +266,18 @@ internal sealed unsafe class App : IDisposable
             User32.KillTimer(_hwnd, WatchdogTimerId);
         }
 
-        _tray?.Update(state == DictationState.Dictating ? _iconDictating : _iconReady, TooltipFor(state));
+        UpdateTray();
     }
 
-    private string TooltipFor(DictationState state) =>
+    private void UpdateTray()
+    {
+        nint icon = _paused ? _iconPaused : _state == DictationState.Dictating ? _iconDictating : _iconReady;
+        _tray?.Update(icon, Tooltip());
+    }
+
+    private string Tooltip() =>
         _paused ? "DictaKey - paused" :
-        state == DictationState.Dictating ? "DictaKey - dictating" : "DictaKey - ready";
+        _state == DictationState.Dictating ? "DictaKey - dictating" : "DictaKey - ready";
 
     private void ShowTrayMenu()
     {
@@ -245,11 +285,16 @@ internal sealed unsafe class App : IDisposable
         try
         {
             string version = typeof(App).Assembly.GetName().Version?.ToString(3) ?? "?";
-            User32.AppendMenuW(menu, User32.MF_STRING | User32.MF_GRAYED, 0, $"DictaKey {version} (spike)");
+            User32.AppendMenuW(menu, User32.MF_STRING | User32.MF_GRAYED, 0, $"DictaKey {version}");
             User32.AppendMenuW(menu, User32.MF_SEPARATOR, 0, null);
             User32.AppendMenuW(menu, User32.MF_STRING | (_paused ? User32.MF_CHECKED : 0), CmdPause, "Paused");
-            User32.AppendMenuW(menu, User32.MF_STRING, CmdOpenLog, "Open debug log");
-            User32.AppendMenuW(menu, User32.MF_STRING, CmdOpenConfigFolder, "Open settings folder");
+            User32.AppendMenuW(menu, User32.MF_STRING | (Autostart.IsEnabled() ? User32.MF_CHECKED : 0), CmdAutostart, "Start with Windows");
+            User32.AppendMenuW(menu, User32.MF_STRING, CmdSettings, "Settings (config.json)");
+            if (_config.DebugLog)
+            {
+                User32.AppendMenuW(menu, User32.MF_STRING, CmdOpenLog, "Open debug log");
+            }
+
             User32.AppendMenuW(menu, User32.MF_SEPARATOR, 0, null);
             User32.AppendMenuW(menu, User32.MF_STRING, CmdExit, "Exit");
 
@@ -280,15 +325,23 @@ internal sealed unsafe class App : IDisposable
 
                 _controller?.Reset();
                 Log.Info(_paused ? "Paused" : "Resumed");
-                _tray?.Update(_iconReady, TooltipFor(DictationState.Ready));
+                UpdateTray();
+                break;
+
+            case CmdAutostart:
+                if (!Autostart.Set(!Autostart.IsEnabled()))
+                {
+                    _tray?.ShowBalloon("DictaKey", "Could not change the autostart setting.", warning: true);
+                }
+
+                break;
+
+            case CmdSettings:
+                OpenInNotepad(AppPaths.ConfigFile);
                 break;
 
             case CmdOpenLog:
-                OpenWithShell(Log.FilePath);
-                break;
-
-            case CmdOpenConfigFolder:
-                OpenWithShell(AppPaths.DataDirectory);
+                OpenInNotepad(Log.FilePath);
                 break;
 
             case CmdExit:
@@ -298,17 +351,84 @@ internal sealed unsafe class App : IDisposable
         }
     }
 
-    private void OpenWithShell(string path)
+    private void WatchConfig()
     {
         try
         {
-            if (File.Exists(path) && path.EndsWith(".log", StringComparison.OrdinalIgnoreCase))
+            Directory.CreateDirectory(AppPaths.DataDirectory);
+            _configWatcher = new FileSystemWatcher(AppPaths.DataDirectory, Path.GetFileName(AppPaths.ConfigFile))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+            };
+
+            // Raised on a thread-pool thread: only post a message, the reload happens on the UI thread.
+            FileSystemEventHandler onChange = (_, _) => User32.PostMessageW(_hwnd, WM_APP_CONFIG_CHANGED, 0, 0);
+            _configWatcher.Changed += onChange;
+            _configWatcher.Created += onChange;
+            _configWatcher.Renamed += (_, _) => User32.PostMessageW(_hwnd, WM_APP_CONFIG_CHANGED, 0, 0);
+            _configWatcher.EnableRaisingEvents = true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not watch config.json for changes", ex);
+        }
+    }
+
+    private void ReloadConfig()
+    {
+        if (!File.Exists(AppPaths.ConfigFile))
+        {
+            return;
+        }
+
+        AppConfig? config = ConfigStore.TryReload(out string? error);
+        if (config is null)
+        {
+            _tray?.ShowBalloon("DictaKey", $"config.json could not be read, keeping the previous settings. {error}", warning: true);
+            return;
+        }
+
+        Log.Initialize(config.DebugLog);
+        Log.Info("config.json changed, applying new settings");
+
+        // Rebuild everything that depends on the settings. ClaudeUi is kept: it remembers learned labels.
+        _controller?.Reset();
+        _controller!.StateChanged -= OnStateChanged;
+        User32.KillTimer(_hwnd, WatchdogTimerId);
+        _hook?.Dispose();
+        _hook = null;
+
+        AppConfig previous = _config;
+        _config = config;
+        CreateController();
+        try
+        {
+            InstallHook();
+            _tray?.ShowBalloon("DictaKey", "Settings applied.");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Could not install keyboard hook with the new settings, restoring the previous ones", ex);
+            _hook?.Dispose();
+            _hook = null;
+            _controller.StateChanged -= OnStateChanged;
+            _config = previous;
+            CreateController();
+            InstallHook();
+            _tray?.ShowBalloon("DictaKey", "The new trigger key could not be used, keeping the previous settings.", warning: true);
+        }
+
+        _state = DictationState.Ready;
+        UpdateTray();
+    }
+
+    private void OpenInNotepad(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
             {
                 Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = true })?.Dispose();
-            }
-            else if (Directory.Exists(path))
-            {
-                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true })?.Dispose();
             }
             else
             {
