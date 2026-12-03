@@ -1,0 +1,12 @@
+<Project>
+  <!--
+    The repository lives inside OneDrive. Redirect all build output (bin/obj/publish)
+    to a local folder outside OneDrive so sync does not fight the build.
+  -->
+  <PropertyGroup Condition="'$(LOCALAPPDATA)' != ''">
+    <ArtifactsPath>$(LOCALAPPDATA)\Build\DictaKey</ArtifactsPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LOCALAPPDATA)' == ''">
+    <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
+  </PropertyGroup>
+</Project>
