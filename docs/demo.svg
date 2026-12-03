@@ -1,11 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="800" height="360" role="img" aria-labelledby="title desc">
   <title id="title">DictaKey illustration</title>
-  <desc id="desc">Illustration, not a screen recording: pressing the Copilot key brings Claude Desktop to the front and starts dictation; pressing it again stops dictation and sends the text.</desc>
+  <desc id="desc">Illustration, not a screen recording: pressing the Copilot key on the keyboard brings Claude Desktop to the front and starts dictation; pressing it again stops dictation and sends the text.</desc>
+  <!--
+    Schematic drawing. It does not use the Microsoft Copilot or Claude logos; product names are used
+    only to say what DictaKey works with. DictaKey is not affiliated with Microsoft or Anthropic.
+  -->
   <style>
     text { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
     .caption { font-size: 15px; fill: #2B2A27; }
-    .caption b, .strong { font-weight: 600; }
+    .strong { font-weight: 600; }
     .muted { fill: #6F6C64; }
+    .keylabel { font-size: 11px; fill: #E6E6E8; }
+    .serif { font-family: Georgia, "Times New Roman", serif; }
 
     .key      { animation: key 12s infinite; }
     .window   { animation: win 12s infinite; }
@@ -14,6 +20,7 @@
     .wave     { animation: wave 12s infinite; }
     .typed    { animation: type 12s infinite; transform-box: fill-box; transform-origin: left center; }
     .bubble   { animation: bubble 12s infinite; }
+    .send     { animation: send 12s infinite; transform-box: fill-box; transform-origin: center; }
     .cap1     { animation: cap1 12s infinite; }
     .cap2     { animation: cap2 12s infinite; }
     .cap3     { animation: cap3 12s infinite; }
@@ -25,15 +32,16 @@
     .bar:nth-child(4) { animation-delay: -0.05s; }
     .bar:nth-child(5) { animation-delay: -0.25s; }
 
-    @keyframes key    { 0%, 8% { transform: translateY(0); } 9%, 11% { transform: translateY(4px); } 12%, 57% { transform: translateY(0); } 58%, 60% { transform: translateY(4px); } 61%, 100% { transform: translateY(0); } }
-    @keyframes tap1   { 0%, 8% { opacity: 0; transform: scale(0.8); } 9% { opacity: 0.6; transform: scale(1); } 15%, 100% { opacity: 0; transform: scale(1.35); } }
-    @keyframes tap2   { 0%, 57% { opacity: 0; transform: scale(0.8); } 58% { opacity: 0.6; transform: scale(1); } 64%, 100% { opacity: 0; transform: scale(1.35); } }
+    @keyframes key    { 0%, 8% { transform: translateY(0); } 9%, 11% { transform: translateY(3px); } 12%, 57% { transform: translateY(0); } 58%, 60% { transform: translateY(3px); } 61%, 100% { transform: translateY(0); } }
+    @keyframes tap1   { 0%, 8% { opacity: 0; transform: scale(0.85); } 9% { opacity: 0.9; transform: scale(1); } 16%, 100% { opacity: 0; transform: scale(1.5); } }
+    @keyframes tap2   { 0%, 57% { opacity: 0; transform: scale(0.85); } 58% { opacity: 0.9; transform: scale(1); } 65%, 100% { opacity: 0; transform: scale(1.5); } }
     @keyframes win    { 0%, 10% { opacity: 0.35; transform: translate(14px, 10px); } 14%, 95% { opacity: 1; transform: translate(0, 0); } 100% { opacity: 0.35; transform: translate(14px, 10px); } }
     @keyframes mic    { 0%, 14% { fill: #8A8780; } 16%, 59% { fill: #D63031; } 61%, 100% { fill: #8A8780; } }
     @keyframes tray   { 0%, 14% { fill: #2F6DB5; } 16%, 59% { fill: #D63031; } 61%, 100% { fill: #2F6DB5; } }
     @keyframes wave   { 0%, 15% { opacity: 0; } 17%, 58% { opacity: 1; } 60%, 100% { opacity: 0; } }
     @keyframes type   { 0%, 18% { transform: scaleX(0); } 52%, 61% { transform: scaleX(1); } 62%, 100% { transform: scaleX(0); } }
     @keyframes bubble { 0%, 61% { opacity: 0; transform: translateY(12px); } 65%, 94% { opacity: 1; transform: translateY(0); } 98%, 100% { opacity: 0; transform: translateY(0); } }
+    @keyframes send   { 0%, 60% { transform: scale(1); } 61.5% { transform: scale(0.82); } 63%, 100% { transform: scale(1); } }
     @keyframes cap1   { 0%, 9% { opacity: 1; } 11%, 97% { opacity: 0; } 100% { opacity: 1; } }
     @keyframes cap2   { 0%, 11% { opacity: 0; } 13%, 56% { opacity: 1; } 58%, 100% { opacity: 0; } }
     @keyframes cap3   { 0%, 58% { opacity: 0; } 60%, 95% { opacity: 1; } 97%, 100% { opacity: 0; } }
@@ -50,79 +58,131 @@
 
   <defs>
     <clipPath id="typing">
-      <rect class="typed" x="332" y="250" width="300" height="26" />
+      <rect class="typed" x="362" y="250" width="290" height="26" />
     </clipPath>
     <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
       <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000" flood-opacity="0.12" />
     </filter>
+    <!-- Colors in the spirit of the Copilot key glyph (abstract shape, not the logo). -->
+    <linearGradient id="copilotA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2F7FF5" />
+      <stop offset="1" stop-color="#16C2B0" />
+    </linearGradient>
+    <linearGradient id="copilotB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#B45CF0" />
+      <stop offset="1" stop-color="#F7943E" />
+    </linearGradient>
+    <linearGradient id="fadeLeft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F4F3EE" stop-opacity="1" />
+      <stop offset="1" stop-color="#F4F3EE" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="fadeTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4F3EE" stop-opacity="1" />
+      <stop offset="1" stop-color="#F4F3EE" stop-opacity="0" />
+    </linearGradient>
   </defs>
 
   <!-- Card -->
   <rect x="0" y="0" width="800" height="360" rx="16" fill="#F4F3EE" />
 
-  <!-- Copilot key -->
-  <g transform="translate(70 110)">
-    <rect x="-8" y="-8" width="156" height="96" rx="20" fill="none" stroke="#2F6DB5" stroke-width="3" opacity="0" class="tap1" />
-    <rect x="-8" y="-8" width="156" height="96" rx="20" fill="none" stroke="#2F6DB5" stroke-width="3" opacity="0" class="tap2" />
-    <rect x="0" y="6" width="140" height="80" rx="14" fill="#BDBAB1" />
-    <g class="key">
-      <rect x="0" y="0" width="140" height="76" rx="14" fill="#FFFFFF" stroke="#D3D0C7" />
-      <text x="70" y="45" text-anchor="middle" font-size="17" class="strong" fill="#2B2A27">Copilot key</text>
+  <!-- Keyboard cutout: bottom-right corner of a laptop keyboard -->
+  <g transform="translate(0 40)">
+    <path d="M0 0 h296 v160 a14 14 0 0 1 -14 14 h-282 z" fill="#2A2A2E" />
+
+    <!-- Row: N M , . / Shift -->
+    <g>
+      <rect x="-30" y="14" width="40" height="40" rx="6" fill="#3B3B41" />
+      <rect x="16" y="14" width="40" height="40" rx="6" fill="#3B3B41" /><text x="36" y="39" text-anchor="middle" class="keylabel">M</text>
+      <rect x="62" y="14" width="40" height="40" rx="6" fill="#3B3B41" /><text x="82" y="39" text-anchor="middle" class="keylabel">,</text>
+      <rect x="108" y="14" width="40" height="40" rx="6" fill="#3B3B41" /><text x="128" y="39" text-anchor="middle" class="keylabel">.</text>
+      <rect x="154" y="14" width="40" height="40" rx="6" fill="#3B3B41" /><text x="174" y="39" text-anchor="middle" class="keylabel">/</text>
+      <rect x="200" y="14" width="82" height="40" rx="6" fill="#3B3B41" /><text x="241" y="39" text-anchor="middle" class="keylabel">Shift</text>
     </g>
+
+    <!-- Bottom row: Space (cut), Alt, Copilot, Ctrl, arrows -->
+    <g>
+      <rect x="-60" y="60" width="104" height="40" rx="6" fill="#3B3B41" />
+      <rect x="50" y="60" width="44" height="40" rx="6" fill="#3B3B41" /><text x="72" y="85" text-anchor="middle" class="keylabel">Alt</text>
+      <rect x="160" y="60" width="44" height="40" rx="6" fill="#3B3B41" /><text x="182" y="85" text-anchor="middle" class="keylabel">Ctrl</text>
+      <rect x="210" y="81" width="22" height="19" rx="4" fill="#3B3B41" /><text x="221" y="95" text-anchor="middle" font-size="8" fill="#E6E6E8">◀</text>
+      <rect x="236" y="60" width="22" height="19" rx="4" fill="#3B3B41" /><text x="247" y="74" text-anchor="middle" font-size="8" fill="#E6E6E8">▲</text>
+      <rect x="236" y="81" width="22" height="19" rx="4" fill="#3B3B41" /><text x="247" y="95" text-anchor="middle" font-size="8" fill="#E6E6E8">▼</text>
+      <rect x="262" y="81" width="22" height="19" rx="4" fill="#3B3B41" /><text x="273" y="95" text-anchor="middle" font-size="8" fill="#E6E6E8">▶</text>
+    </g>
+
+    <!-- Copilot key -->
+    <rect class="tap1" x="96" y="56" width="62" height="48" rx="9" fill="none" stroke="#5B9BF8" stroke-width="3" opacity="0" />
+    <rect class="tap2" x="96" y="56" width="62" height="48" rx="9" fill="none" stroke="#5B9BF8" stroke-width="3" opacity="0" />
+    <g class="key">
+      <rect x="100" y="60" width="54" height="40" rx="6" fill="#45454C" stroke="#5B9BF8" stroke-width="1.5" />
+      <g transform="translate(127 80) rotate(-35)">
+        <rect x="-9" y="-6.5" width="12" height="13" rx="4.5" fill="url(#copilotA)" />
+        <rect x="-3" y="-6.5" width="12" height="13" rx="4.5" fill="url(#copilotB)" opacity="0.92" />
+      </g>
+    </g>
+    <text x="127" y="122" text-anchor="middle" font-size="11" fill="#C9C9CF">Copilot key</text>
+
+    <!-- Fade the cut edges into the card -->
+    <rect x="0" y="-2" width="80" height="180" fill="url(#fadeLeft)" />
+    <rect x="0" y="-2" width="300" height="22" fill="url(#fadeTop)" />
   </g>
 
   <!-- Captions -->
   <g class="caption">
     <g class="cap1">
-      <text x="40" y="250"><tspan class="strong">Tap</tspan> the key –</text>
-      <text x="40" y="272">from any app.</text>
+      <text x="24" y="250"><tspan class="strong">Tap</tspan> the Copilot key –</text>
+      <text x="24" y="272">from any app.</text>
     </g>
     <g class="cap2" opacity="0">
-      <text x="40" y="250">Claude comes to the front,</text>
-      <text x="40" y="272"><tspan class="strong">dictation starts.</tspan></text>
+      <text x="24" y="250">Claude comes to the front,</text>
+      <text x="24" y="272"><tspan class="strong">dictation starts.</tspan></text>
     </g>
     <g class="cap3" opacity="0">
-      <text x="40" y="250"><tspan class="strong">Tap again:</tspan> dictation stops,</text>
-      <text x="40" y="272">the text is sent.</text>
+      <text x="24" y="250"><tspan class="strong">Tap again:</tspan> dictation stops,</text>
+      <text x="24" y="272">the text is sent.</text>
     </g>
   </g>
 
-  <!-- Arrow -->
-  <path d="M232 152 h44 m-10 -9 l10 9 l-10 9" fill="none" stroke="#8A8780" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
-
-  <!-- Claude Desktop window (schematic) -->
+  <!-- Claude Desktop window (schematic, warm Claude-like colors) -->
   <g class="window">
-    <rect x="300" y="36" width="460" height="264" rx="12" fill="#FFFFFF" filter="url(#shadow)" />
-    <path d="M300 48 a12 12 0 0 1 12 -12 h436 a12 12 0 0 1 12 12 v18 h-460 z" fill="#ECEAE3" />
-    <text x="530" y="56" text-anchor="middle" font-size="13" class="muted">Claude Desktop</text>
+    <rect x="330" y="36" width="440" height="264" rx="12" fill="#FAF9F5" filter="url(#shadow)" />
+    <path d="M330 48 a12 12 0 0 1 12 -12 h416 a12 12 0 0 1 12 12 v18 h-440 z" fill="#EFEDE4" />
+    <circle cx="526" cy="51" r="4" fill="#D97757" />
+    <text x="536" y="56" font-size="14" class="serif" fill="#3D3929">Claude</text>
 
-    <!-- Earlier message -->
-    <rect x="320" y="84" width="250" height="34" rx="10" fill="#F1EFE8" />
-    <rect x="334" y="97" width="180" height="8" rx="4" fill="#D9D6CD" />
+    <!-- Earlier answer -->
+    <rect x="350" y="84" width="220" height="8" rx="4" fill="#DDD9CE" />
+    <rect x="350" y="100" width="170" height="8" rx="4" fill="#DDD9CE" />
 
     <!-- Sent message -->
     <g class="bubble" opacity="0">
-      <rect x="430" y="140" width="310" height="34" rx="10" fill="#E6EEF8" />
-      <text x="446" y="162" font-size="14" fill="#2B2A27">Draft a friendly reply to the team update</text>
+      <rect x="450" y="140" width="300" height="34" rx="12" fill="#EFEDE4" />
+      <text x="466" y="162" font-size="14" fill="#3D3929">Draft a friendly reply to the team update</text>
     </g>
 
     <!-- Prompt field -->
-    <rect x="318" y="240" width="424" height="44" rx="12" fill="#FFFFFF" stroke="#D3D0C7" />
-    <text x="334" y="267" font-size="14" fill="#2B2A27" clip-path="url(#typing)">Draft a friendly reply to the team update</text>
+    <rect x="348" y="236" width="404" height="52" rx="14" fill="#FFFFFF" stroke="#DDD9CE" />
+    <text x="364" y="267" font-size="14" fill="#3D3929" clip-path="url(#typing)">Draft a friendly reply to the team update</text>
 
     <!-- Waveform while dictating -->
     <g class="wave" opacity="0" fill="#D63031">
-      <rect class="bar" x="672" y="252" width="4" height="20" rx="2" />
-      <rect class="bar" x="680" y="252" width="4" height="20" rx="2" />
-      <rect class="bar" x="688" y="252" width="4" height="20" rx="2" />
-      <rect class="bar" x="696" y="252" width="4" height="20" rx="2" />
-      <rect class="bar" x="704" y="252" width="4" height="20" rx="2" />
+      <rect class="bar" x="652" y="252" width="4" height="20" rx="2" />
+      <rect class="bar" x="660" y="252" width="4" height="20" rx="2" />
+      <rect class="bar" x="668" y="252" width="4" height="20" rx="2" />
+      <rect class="bar" x="676" y="252" width="4" height="20" rx="2" />
+      <rect class="bar" x="684" y="252" width="4" height="20" rx="2" />
     </g>
 
     <!-- Microphone button -->
-    <circle class="mic" cx="725" cy="262" r="13" fill="#8A8780" />
-    <rect x="721.5" y="254" width="7" height="11" rx="3.5" fill="#FFFFFF" />
-    <path d="M718 262 a7 7 0 0 0 14 0 M725 269 v3" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" />
+    <circle class="mic" cx="705" cy="262" r="12" fill="#8A8780" />
+    <rect x="701.8" y="254.5" width="6.4" height="10" rx="3.2" fill="#FFFFFF" />
+    <path d="M698.5 262 a6.5 6.5 0 0 0 13 0 M705 268.5 v2.5" fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" />
+
+    <!-- Send button -->
+    <g class="send">
+      <rect x="722" y="248" width="28" height="28" rx="8" fill="#D97757" />
+      <path d="M736 269 v-13 m-5.5 5.5 l5.5 -5.5 l5.5 5.5" fill="none" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
   </g>
 
   <!-- Taskbar with DictaKey tray icon -->
